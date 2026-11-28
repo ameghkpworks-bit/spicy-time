@@ -440,14 +440,31 @@ let tt;function toast(m,kind){const t=$('toast');t.textContent=m;t.className='to
 
 /* ---------- boot ---------- */
 drawWheel([]);setRot(0,0);
-(async()=>{
-  let d=null;
-  try{d=await Promise.race([window.claude&&window.claude.use?window.claude.use('db'):Promise.resolve(null),new Promise(r=>setTimeout(()=>r(null),10000))])}catch(e){d=null}
-  db=d;
-  if(db){syncClock();setInterval(syncClock,300000);$('createBtn').disabled=false;$('joinBtn').disabled=false;$('onlineNote').textContent='Live play is on. Your partner can join from their own phone or laptop in any country.';
-    const last=ls.get('spin-room');if(last&&/^[A-Z]{4}$/.test(last)){try{const st=remoteStore(last);const s=await st.get();if(s&&['p1','p2'].some(k=>s.players[k]&&s.players[k].cid===CID)){store=st;enter(last)}}catch(e){}}}
-  else $('onlineNote').textContent="Live two-device play isn't available in this view (open the page on claude.ai while signed in). You can still play on one shared device.";
-})();
+async function getDb(){
+  const t0=Date.now();
+  while(!(window.claude&&window.claude.use)&&Date.now()-t0<12000)await sleep(200);   // wait for Claude's runtime to arrive
+  if(!(window.claude&&window.claude.use))return null;
+  try{return await Promise.race([window.claude.use('db'),sleep(15000).then(()=>null)])}catch(e){return null}
+}
+async function connect(){
+  const note=$('onlineNote'),cb=$('createBtn'),jb=$('joinBtn');
+  cb.disabled=jb.disabled=true;cb.textContent='Connecting…';jb.textContent='Connecting…';
+  note.textContent='Connecting to live play…';
+  if(location.protocol==='file:'){
+    cb.textContent='Create a room';jb.textContent='Join room';
+    note.innerHTML="<b>You opened the downloaded file.</b> The file can't connect two devices on its own. For two-device play, open the Spicy Spin link on claude.ai instead. Here you can only play on one shared device.";return}
+  db=await getDb();
+  cb.textContent='Create a room';jb.textContent='Join room';
+  if(db){
+    syncClock();setInterval(syncClock,300000);cb.disabled=jb.disabled=false;
+    note.textContent='Live play is on. Your partner can join from their own phone or laptop in any country.';
+    const last=ls.get('spin-room');if(last&&/^[A-Z]{4}$/.test(last)){try{const st=remoteStore(last);const s=await st.get();if(s&&['p1','p2'].some(k=>s.players[k]&&s.players[k].cid===CID)){store=st;enter(last)}}catch(e){}}
+  }else{
+    note.innerHTML="<b>Couldn't connect to live play.</b> Open this game from its claude.ai link (the full page, not the small preview inside the chat), and make sure you're signed in. <button class='linkbtn' id='retryBtn'>Try again</button>";
+    const r=$('retryBtn');if(r)r.onclick=connect;
+  }
+}
+connect();
 }
 </script>
 </body>
