@@ -100,19 +100,19 @@ label{display:block;font-size:14px;color:var(--mute);margin:0 0 6px}
     <div>
       <h2>Spin the wheel. Answer honestly. Take your time.</h2>
       <p>A two-player game for couples. Each of you opens this page on your own device and joins the same room. You get 60 seconds to spin; once your question lands, there's no clock.</p>
-      <p id="onlineNote" class="sub">Connecting to live play…</p>
+      <p id="onlineNote" class="sub">Works between any two countries. Keep this page open while you play.</p>
     </div>
     <div class="panel">
       <label for="nameIn">Your name</label>
       <input id="nameIn" maxlength="20" placeholder="e.g. Sam" autocomplete="nickname">
       <div style="height:14px"></div>
-      <button class="btn big" id="createBtn" style="width:100%" disabled>Create a room</button>
+      <button class="btn big" id="createBtn" style="width:100%">Create a room</button>
       <div class="or">or join your partner</div>
       <div class="row">
-        <div><label for="codeIn">Room code</label><input id="codeIn" maxlength="4" placeholder="ABCD" style="text-transform:uppercase;letter-spacing:.2em" autocomplete="off"></div>
-        <button class="btn gold" id="joinBtn" disabled>Join room</button>
+        <div><label for="codeIn">Room code</label><input id="codeIn" maxlength="8" placeholder="ABCD2345" style="text-transform:uppercase;letter-spacing:.2em" autocomplete="off"></div>
+        <button class="btn gold" id="joinBtn">Join room</button>
       </div>
-      <div id="reclaim" class="hide"></div>
+      
       <div class="err" id="landErr"></div>
       <button class="linkbtn" id="localBtn">Or play on one shared device</button>
     </div>
@@ -140,331 +140,285 @@ label{display:block;font-size:14px;color:var(--mute);margin:0 0 6px}
 <script>
 {
 const Q=["How would you feel about trying this together?","What's something you've always wanted to try, but haven't asked for yet?","What makes you feel most desired by me?","How do you like to be touched when you're feeling playful or turned on?","How do you like to be touched when you're feeling romantic or sentimental?","What's one small thing we could try to make sex feel more fun (or less serious)?","What's something I do that you love watching?","What's one non-sexual thing I do that turns you on?","Would you want to schedule sex or have it be more spontaneous?","What are some creative foreplay ideas we could try in and out of the bedroom?","What are your top three turn-ons?","What do you like to do after sex?","What are a few fun ways you'd like me to initiate sex?","Do you like to be in control during sex or vice versa?","Are there any sexy movie scenes you'd like to act out?","Would you want to incorporate food like whipped cream, chocolate sauce or edible underwear?","Want to go on a date and flirt like it's our first?","Would you want to try mutual masturbation?","What do you think about when you masturbate?","Do you ever think about me when you masturbate?","Sex on the kitchen counter: Yay or nay?","Have you ever had a dirty dream about me? Tell me about it.","Where do you most and least like to be touched during sex?","Would you want to have sex in a private pool or hot tub?","Do you like quickies or would you rather take your time?","What's your favorite sex position?","What's an advanced sex position you'd want to try?","Is there anything I wear that you find super sexy?","Do you ever get self-conscious during sex?","Do you ever get performance anxiety during sex?","How would you describe \"great sex\"?","Do you think we talk about sex openly and honestly?"];
-const N=Q.length, SEG=360/N, SPIN_MS=60000, ANIM=4800, GRACE=8000, LOCK_MS=3000;
-const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-/* Shared clock: phones in different countries can be seconds or minutes apart.
-   OFF is this device's offset to the database server's clock. */
-let OFF=0;const now=()=>Date.now()+OFF;
-let localDL=0,dlTurn=-1,lastSeen=0;
+const N=Q.length, SEG=360/N, SPIN_MS=60000, ANIM=4800, REMOTE_GRACE=4000, PING_MS=60000;
+const RELAY='https://ntfy.sh/';
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clone=o=>JSON.parse(JSON.stringify(o));
-const ss={get(k){try{return sessionStorage.getItem(k)}catch(e){return null}},set(k,v){try{sessionStorage.setItem(k,v)}catch(e){}}};
 const ls={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}},del(k){try{localStorage.removeItem(k)}catch(e){}}};
-let CID=ss.get('spin-cid');if(!CID){CID=Math.random().toString(36).slice(2,10)+Date.now().toString(36);ss.set('spin-cid',CID)}
+const ss={get(k){try{return sessionStorage.getItem(k)}catch(e){return null}},set(k,v){try{sessionStorage.setItem(k,v)}catch(e){}}};
+const rid=n=>Array.from(crypto.getRandomValues(new Uint8Array(n)),x=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[x%32]).join('');
+let CID=ss.get('ss-cid');if(!CID){CID=rid(10);ss.set('ss-cid',CID)}
 
-let db=null,store=null,unsub=null,S=null,busy=false,readOnly=false;
-let wantReady=false,readyTries=0,lastEvt='',timeoutTried={},spinSeen=null,revealAt=0,curRot=0,firstSnap=true;
+/* role: 'p1' = created the room (keeps the official game state), 'p2' = joined, 'local' = one device */
+let role=null,code='',myName='',S=null,es=null,relayOK=false,lastHeard=0,joinTimer=null,pending=null;
+let spinSeen=null,revealAt=0,curRot=0,firstState=true,lastEvt='',localDL=0,dlTurn=-1,wheelKey='';
 
 /* ---------- wheel ---------- */
 function drawWheel(used){
-  const R=196,r0=62,pts=[];
+  const R=196,r0=62,out=[];
   for(let i=0;i<N;i++){
-    const a0=(i*SEG-90)*Math.PI/180,a1=((i+1)*SEG-90)*Math.PI/180;
-    const x0=R*Math.cos(a0),y0=R*Math.sin(a0),x1=R*Math.cos(a1),y1=R*Math.sin(a1);
-    const ix0=r0*Math.cos(a0),iy0=r0*Math.sin(a0),ix1=r0*Math.cos(a1),iy1=r0*Math.sin(a1);
-    const u=used.includes(i);
-    const fill=u?'#2f0c19':(i%2?'#7a1c3a':(i%4?'#c2304f':'#a3243f'));
-    const mid=(i+.5)*SEG, tc=u?'#6b3a4a':(i%4===0?'#f4c26b':'#fbe9ee');
-    pts.push(`<path d="M${ix0.toFixed(2)} ${iy0.toFixed(2)}L${x0.toFixed(2)} ${y0.toFixed(2)}A${R} ${R} 0 0 1 ${x1.toFixed(2)} ${y1.toFixed(2)}L${ix1.toFixed(2)} ${iy1.toFixed(2)}A${r0} ${r0} 0 0 0 ${ix0.toFixed(2)} ${iy0.toFixed(2)}Z" fill="${fill}" stroke="#2a0a16" stroke-width="1.5"/>`+
-      `<text transform="rotate(${mid}) translate(0 -172) rotate(${0})" text-anchor="middle" dominant-baseline="middle" font-family="Outfit,sans-serif" font-weight="700" font-size="15" fill="${tc}">${i+1}</text>`);
+    const a0=(i*SEG-90)*Math.PI/180,a1=((i+1)*SEG-90)*Math.PI/180,f=v=>v.toFixed(2);
+    const u=used.includes(i),fill=u?'#2f0c19':(i%2?'#7a1c3a':(i%4?'#c2304f':'#a3243f')),tc=u?'#6b3a4a':(i%4===0?'#f4c26b':'#fbe9ee');
+    out.push(`<path d="M${f(r0*Math.cos(a0))} ${f(r0*Math.sin(a0))}L${f(R*Math.cos(a0))} ${f(R*Math.sin(a0))}A${R} ${R} 0 0 1 ${f(R*Math.cos(a1))} ${f(R*Math.sin(a1))}L${f(r0*Math.cos(a1))} ${f(r0*Math.sin(a1))}A${r0} ${r0} 0 0 0 ${f(r0*Math.cos(a0))} ${f(r0*Math.sin(a0))}Z" fill="${fill}" stroke="#2a0a16" stroke-width="1.5"/><text transform="rotate(${(i+.5)*SEG}) translate(0 -172)" text-anchor="middle" dominant-baseline="middle" font-family="Outfit,sans-serif" font-weight="700" font-size="15" fill="${tc}">${i+1}</text>`);
   }
-  $('rotor').innerHTML=`<circle r="199" fill="#2a0a16"/>`+pts.join('')+`<circle r="${R}" fill="none" stroke="#f4c26b" stroke-opacity=".35" stroke-width="2"/>`;
+  $('rotor').innerHTML=`<circle r="199" fill="#2a0a16"/>${out.join('')}<circle r="${R}" fill="none" stroke="#f4c26b" stroke-opacity=".35" stroke-width="2"/>`;
 }
-function setRot(deg,ms){
-  const el=$('rotor');
-  el.style.transition=ms?`transform ${ms}ms cubic-bezier(.12,.72,.08,1)`:'none';
-  el.style.transform=`rotate(${deg}deg)`;curRot=deg;
-}
-let wheelKey='';
+function setRot(deg,ms){const el=$('rotor');el.style.transition=ms?`transform ${ms}ms cubic-bezier(.12,.72,.08,1)`:'none';el.style.transform=`rotate(${deg}deg)`;curRot=deg}
 
-/* ---------- stores ---------- */
-function remoteStore(code){
-  const ref=db.doc('games/'+code);
-  return {mode:'remote',ref,code,
-    get:async()=>{const s=await ref.get();return s.exists?clone(s.data()):null},
-    set:d=>ref.set(d),
-    sub:(fn,err)=>ref.onSnapshot(sn=>fn(sn.exists?sn.data():null,sn.metadata),err)};
+/* ---------- relay (same method as Rapid Fire: ntfy.sh topic per room) ---------- */
+const topic=()=>RELAY+'spicyspin-'+code;
+function send(o){
+  if(role==='local')return;
+  o.app='ss1';o.cid=CID;o.from=role;
+  fetch(topic(),{method:'POST',body:JSON.stringify(o)}).then(r=>{relayOK=r.ok;if(r.status===429)toast('The free relay is busy — slow down for a few seconds.','warn')}).catch(()=>{relayOK=false});
 }
-function localStore(){
-  let st=null;const fns=[];
-  return {mode:'local',get:async()=>st&&clone(st),
-    set:async d=>{st=clone(d);setTimeout(()=>fns.forEach(f=>f(st,{fromCache:false})),0)},
-    sub:fn=>{fns.push(fn);if(st)setTimeout(()=>fn(st,{}),0);return()=>{}}};
+function listen(){
+  if(es)es.close();
+  es=new EventSource(topic()+'/sse?since=10m');
+  es.onopen=()=>{relayOK=true;onOpen()};
+  es.onerror=()=>{relayOK=false};
+  es.onmessage=e=>{try{const m=JSON.parse(e.data);if(m.event!=='message')return;const d=JSON.parse(m.message);if(!d||d.app!=='ss1'||d.cid===CID)return;lastHeard=Date.now();onMsg(d)}catch(x){}};
 }
-const isLocal=()=>store&&store.mode==='local';
-function seatOf(s){if(!s)return null;if(isLocal())return s.active;for(const k of['p1','p2'])if(s.players[k]&&s.players[k].cid===CID)return k;return null}
-const other=k=>k==='p1'?'p2':'p1';
-const pname=(s,k)=>s&&s.players[k]?s.players[k].name:(k==='p1'?'Player 1':'Player 2');
+function onOpen(){
+  if(role==='p1'){send({kind:'hello',name:myName});if(S)broadcast()}
+  else if(role==='p2')send({kind:'hello',name:myName});
+}
+function broadcast(){if(role!=='p1'||!S)return;send({kind:'state',st:S,rem:S.phase==='spin'?Math.max(0,S.deadline-Date.now()):0})}
+function save(){ls.set('ss-game',JSON.stringify({code,role,name:myName,st:role==='p1'?S:null}))}
 
-/* Turn lock: a short lease on locks/<code> so two devices never write the game at once */
-async function lock(){
-  if(isLocal())return true;
-  const ref=db.doc('locks/'+store.code);
-  for(let i=0;i<16;i++){
-    try{const r=await ref.acquire({holder:CID,ttlMs:LOCK_MS});if(r&&r.acquired)return true}catch(e){if(e&&e.code==='invalid_argument')throw e;}
-    await sleep(250+Math.random()*250);
-  }return false;
-}
-async function withRetry(f){try{return await f()}catch(e){if(e&&e.code==='unavailable'){await sleep(600+Math.random()*600);return await f()}throw e}}
-async function act(fn){
-  if(busy||readOnly||!store)return false;busy=true;
-  try{
-    if(!(await lock())){toast('Your partner is updating the game — tap again in a second.','warn');return false}
-    const cur=await withRetry(()=>store.get());if(!cur)return false;
-    const next=fn(clone(cur));if(!next)return false;next.rev=(cur.rev||0)+1;
-    await withRetry(()=>store.set(next));lastSeen=Date.now();
-    if(!isLocal()&&(!S||next.rev>(S.rev||0)))onState(next);
-    return true}
-  catch(e){dbErr(e);return false}finally{busy=false}
-}
-async function syncClock(){
-  if(!db)return;const ref=db.doc('sync/clock');let best=null;
-  for(let i=0;i<4;i++){
-    const t0=Date.now();
-    try{const r=await ref.acquire({holder:CID,ttlMs:1000});const t1=Date.now();
-      if(r&&r.acquired&&r.expiresAt){const sv=Date.parse(r.expiresAt)-1000,rtt=t1-t0,off=sv-(t0+t1)/2;
-        if(!isNaN(off)&&Math.abs(off)<864e5&&(!best||rtt<best.rtt))best={rtt,off}}}catch(e){}
-    await sleep(300);
+function onMsg(d){
+  if(role==='p1'){
+    if(d.from!=='p2')return;
+    if(d.kind==='hello'||d.kind==='ping'){
+      if(!S)return;
+      const p=S.players.p2;
+      if(d.kind==='hello'&&(!p||p.cid!==d.cid||p.name!==d.name)){const s=clone(S);s.players.p2={cid:d.cid,name:String(d.name||'Player 2').slice(0,20)};commit(s);if(!p)toast(`${s.players.p2.name} joined!`)}
+      else broadcast();
+      render();
+    }else if(d.kind==='intent'){hostAct(d.a,'p2',d)}
+    else if(d.kind==='state'&&d.st&&(!S||(d.st.sess===S.sess&&d.st.rev>S.rev))){S=d.st;save();broadcast();onState(true)}  // recover after the creator's page lost its copy
+  }else if(role==='p2'){
+    if(d.from!=='p1')return;
+    if(d.kind==='hello'){send({kind:'hello',name:myName});if(S)send({kind:'state',st:S})}
+    else if(d.kind==='state'&&d.st){
+      const st=d.st;
+      if(S&&st.sess===S.sess&&st.rev<=S.rev)return;
+      if(!st.players||!st.players.p2||st.players.p2.cid!==CID){if(!S)return;}  // not seated yet
+      if(joinTimer){clearInterval(joinTimer);joinTimer=null}
+      if(st.phase==='spin'&&st.turn!==dlTurn){dlTurn=st.turn;localDL=Date.now()+Math.min(SPIN_MS,d.rem||0)}
+      if(pending&&st.rev>pending.rev)pending=null;
+      S=st;save();showGame();onState(false);
+    }
   }
-  if(best)OFF=Math.round(best.off);
 }
-function dbErr(e){
-  const c=e&&e.code;
-  if(c==='invalid_argument'){readOnly=true;showBanner("You can view this game but can't play from this account. The page owner needs to share it with you as a Contributor or Editor.")}
-  else if(c==='quota_exceeded')showBanner('The game storage is full. Ask the page owner to clear old rooms.');
-  else toast('Connection hiccup — try again.','warn');
-}
-function showBanner(t){const b=$('banner');b.textContent=t;b.classList.remove('hide')}
 
-/* ---------- state transitions ---------- */
-function newGame(code,name){return{v:1,code,phase:'lobby',players:{p1:{cid:CID,name},p2:null},ready:{p1:false,p2:false},active:'p1',turn:0,deadline:0,used:[],current:null,last:null,rot:curRot||0,event:null,rev:1}}
-function startIfReady(s){
-  if(s.players.p1&&s.players.p2&&s.ready.p1&&s.ready.p2){
-    const first=Math.random()<.5?'p1':'p2';
-    Object.assign(s,{phase:'spin',active:first,turn:1,deadline:now()+SPIN_MS,used:[],current:null,last:null,event:{type:'start',by:first,turn:1}});
-  }return s;
+/* ---------- game rules (run by the room creator, or locally) ---------- */
+function newGame(){return{sess:rid(6),round:1,rev:1,phase:'lobby',players:{p1:{cid:CID,name:myName},p2:null},ready:{p1:false,p2:false},active:'p1',turn:0,deadline:0,used:[],current:null,rot:0,event:null}}
+function commit(s){
+  s.rev=(S?S.rev:0)+1;
+  if(s.phase==='spin'&&s.turn!==dlTurn){dlTurn=s.turn;localDL=s.deadline}
+  S=s;save();broadcast();onState(false);
 }
-function doReady(){
-  wantReady=true;
-  act(s=>{if(s.phase!=='lobby')return null;
-    if(isLocal()){s.ready={p1:true,p2:true};return startIfReady(s)}
-    const k=seatOf(s);if(!k||s.ready[k])return null;s.ready[k]=true;return startIfReady(s)});
+function hostAct(a,by,d){
+  if(!S)return;const s=clone(S),other=k=>k==='p1'?'p2':'p1';
+  if(d&&d.sess!==S.sess)return;
+  if(a==='ready'){
+    if(s.phase!=='lobby'||(d&&d.round!==s.round))return broadcast();
+    if(role==='local')s.ready={p1:true,p2:true};else s.ready[by]=true;
+    if(s.players.p1&&s.players.p2&&s.ready.p1&&s.ready.p2){const f=Math.random()<.5?'p1':'p2';Object.assign(s,{phase:'spin',active:f,turn:1,deadline:Date.now()+SPIN_MS,used:[],current:null,event:{type:'start',by:f,turn:1}})}
+  }else if(a==='spin'){
+    if(s.phase!=='spin'||s.active!==by||(d&&d.turn!==s.turn))return broadcast();
+    const left=[...Array(N).keys()].filter(i=>!s.used.includes(i));if(!left.length)return;
+    const i=left[Math.floor(Math.random()*left.length)],c=(i+.5)*SEG+(Math.random()-.5)*SEG*.5,b=s.rot||0;
+    s.rot=b+360*6+((-c-b)%360+360)%360;s.used.push(i);s.current={q:i,by,turn:s.turn};s.phase='question';s.deadline=0;s.event={type:'spin',by,turn:s.turn};
+  }else if(a==='done'){
+    if(s.phase!=='question'||s.active!==by||(d&&d.turn!==s.turn))return broadcast();
+    s.current=null;
+    if(s.used.length>=N){s.phase='over';s.event={type:'over',by,turn:s.turn}}
+    else{s.active=other(by);s.turn++;s.phase='spin';s.deadline=Date.now()+SPIN_MS;s.event={type:'done',by,turn:s.turn-1}}
+  }else if(a==='timeout'){
+    if(s.phase!=='spin'||s.turn!==d.turn)return;
+    const k=s.active;s.active=other(k);s.turn++;s.deadline=Date.now()+SPIN_MS;s.event={type:'timeout',by:k,turn:d.turn};
+  }else if(a==='end'){
+    if(s.phase!=='spin'&&s.phase!=='question')return;s.phase='over';s.event={type:'over',by,turn:s.turn};
+  }else if(a==='again'){
+    if(s.phase!=='over')return;Object.assign(s,{phase:'lobby',round:s.round+1,ready:{p1:false,p2:false},turn:0,deadline:0,used:[],current:null,event:null});
+  }else if(a==='rename'){s.players.p2.name=d.name}
+  else return;
+  commit(s);
 }
-function doSpin(){
-  act(s=>{const k=seatOf(s);
-    if(s.phase!=='spin'||s.active!==k||!S||s.turn!==S.turn||Date.now()>localDL+1500)return null;
-    const left=[...Array(N).keys()].filter(i=>!s.used.includes(i));if(!left.length)return null;
-    const i=left[Math.floor(Math.random()*left.length)];
-    const centre=(i+.5)*SEG+(Math.random()-.5)*SEG*.5;
-    const base=s.rot||0,want=((-centre-base)%360+360)%360;
-    s.rot=base+360*6+want;s.used.push(i);s.current={q:i,by:k,turn:s.turn};s.phase='question';s.deadline=0;
-    s.event={type:'spin',by:k,turn:s.turn};return s});
+/* what a button press does on this device */
+function act(a){
+  if(!S)return;
+  if(role==='p2'){
+    pending={a,rev:S.rev,tries:0};
+    const msg={kind:'intent',a,turn:S.turn,round:S.round,sess:S.sess};send(msg);
+    const t=setInterval(()=>{if(!pending||pending.a!==a){clearInterval(t);return}
+      if(++pending.tries>4){clearInterval(t);pending=null;toast("Your partner's page isn't answering. Ask them to keep Spicy Spin open.",'warn');render(true);return}
+      send(msg)},3500);
+    return;
+  }
+  hostAct(a,role==='local'?S.active:'p1',null);
 }
-function doDone(){
-  act(s=>{const k=seatOf(s);if(s.phase!=='question'||s.active!==k)return null;
-    s.last=s.current;s.current=null;
-    if(s.used.length>=N){s.phase='over';s.event={type:'over',by:k,turn:s.turn};return s}
-    s.active=other(k);s.turn++;s.phase='spin';s.deadline=now()+SPIN_MS;s.event={type:'done',by:k,turn:s.turn-1};return s});
-}
-function doTimeout(T){
-  act(s=>{if(s.phase!=='spin'||s.turn!==T)return null;
-    const k=s.active;s.active=other(k);s.turn++;s.deadline=now()+SPIN_MS;s.event={type:'timeout',by:k,turn:T};return s});
-}
-function doEnd(){act(s=>{if(s.phase==='lobby'||s.phase==='over')return null;s.phase='over';s.event={type:'over',by:seatOf(s),turn:s.turn};return s})}
-function doAgain(){wantReady=false;act(s=>{if(s.phase!=='over')return null;Object.assign(s,{phase:'lobby',ready:{p1:false,p2:false},turn:0,deadline:0,used:[],current:null,last:null,event:null});return s})}
 
-/* ---------- landing ---------- */
+/* ---------- screens ---------- */
 const nameIn=$('nameIn'),codeIn=$('codeIn');
-nameIn.value=ls.get('spin-name')||'';
-const getName=()=>{const n=nameIn.value.trim().slice(0,20);if(!n){$('landErr').textContent='Add your name first.';nameIn.focus();return null}ls.set('spin-name',n);return n};
-function mkCode(){const A='ABCDEFGHJKLMNPQRSTUVWXYZ';let c='';for(let i=0;i<4;i++)c+=A[Math.floor(Math.random()*A.length)];return c}
-$('createBtn').onclick=async()=>{
-  const n=getName();if(!n||!db)return;$('landErr').textContent='';$('createBtn').disabled=true;
-  try{let code,tries=0;do{code=mkCode();store=remoteStore(code);tries++}while((await store.get())&&tries<5);
-    await store.set(newGame(code,n));enter(code)}
-  catch(e){$('landErr').textContent=e&&e.code==='invalid_argument'?"This account can't create rooms here. Ask the page owner for Contributor or Editor access.":'Could not create the room. Try again.'}
-  finally{$('createBtn').disabled=false}
-};
-$('joinBtn').onclick=()=>join(codeIn.value.trim().toUpperCase());
-codeIn.addEventListener('keydown',e=>{if(e.key==='Enter')$('joinBtn').click()});
-async function join(code,claim){
-  const n=getName();if(!n||!db)return;$('landErr').textContent='';$('reclaim').classList.add('hide');
-  if(!/^[A-Z]{4}$/.test(code)){$('landErr').textContent='Room codes are 4 letters.';return}
-  store=remoteStore(code);
-  try{
-    let s=await store.get();if(!s){$('landErr').textContent='No room with that code. Check with your partner.';store=null;return}
-    if(seatOf(s))return enter(code);
-    const seat=claim||(!s.players.p2?'p2':null);
-    if(!seat){const r=$('reclaim');r.innerHTML=`<p class="sub" style="margin:14px 0 8px">This room already has two players. Rejoining from a new device? Pick your seat:</p><div class="row">${['p1','p2'].map(k=>`<button class="btn small ghost" data-k="${k}">I'm ${esc(pname(s,k))}</button>`).join('')}</div>`;r.classList.remove('hide');r.querySelectorAll('button').forEach(b=>b.onclick=()=>join(code,b.dataset.k));store=null;return}
-    const ok=await lock();
-    if(!ok){$('landErr').textContent='Someone is joining right now — try again in a moment.';store=null;return}
-    s=await store.get();
-    if(!claim&&s.players.p2&&s.players.p2.cid!==CID){$('landErr').textContent='Someone just took that seat.';store=null;return}
-    s.players[seat]={cid:CID,name:claim?s.players[seat].name:n};s.rev=(s.rev||0)+1;await store.set(s);enter(code);
-  }catch(e){$('landErr').textContent=e&&e.code==='invalid_argument'?"This account can't join games here. Ask the page owner to share it with you as a Contributor or Editor.":'Could not join. Try again.';store=null}
-}
-$('localBtn').onclick=()=>{
-  const a=nameIn.value.trim()||'Player 1';
-  const b=(window.__p2n||'Player 2');
-  store=localStore();const g=newGame('LOCAL',a);g.players.p2={cid:'local2',name:b};store.set(g);enter(null);
-  setTimeout(()=>{const nm=$('nm2');if(nm){nm.contentEditable='true';nm.title='Tap to rename'}},50);
-};
-function enter(code){
-  if(code)ls.set('spin-room',code);
-  $('landing').classList.add('hide');$('game').classList.remove('hide');
-  $('codeTag').classList.toggle('hide',!code);$('codeTxt').textContent=code||'';
-  firstSnap=true;spinSeen=null;wantReady=false;readyTries=0;S=null;dlTurn=-1;lastSeen=0;
-  if(unsub)unsub();
-  let t=setTimeout(()=>toast('Still connecting to the room…','warn'),10000);
-  unsub=store.sub((s,meta)=>{if(meta&&!meta.fromCache){clearTimeout(t);lastSeen=Date.now()}onState(s)},e=>{clearTimeout(t);dbErr(e)});
-}
-$('leaveBtn').onclick=()=>{if(unsub)unsub();unsub=null;store=null;S=null;ls.del('spin-room');$('game').classList.add('hide');$('landing').classList.remove('hide');$('codeTag').classList.add('hide')};
-$('endBtn').onclick=()=>{const b=$('endBtn');if(b.dataset.c){delete b.dataset.c;b.textContent='End game';doEnd()}else{b.dataset.c='1';b.textContent='Tap again to end';setTimeout(()=>{delete b.dataset.c;b.textContent='End game'},3000)}};
+nameIn.value=ls.get('ss-name')||'';
+const urlRoom=(new URLSearchParams(location.search).get('room')||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+if(urlRoom){codeIn.value=urlRoom;$('createBtn').classList.add('hide');document.querySelector('.or').textContent='';document.querySelector('.or').classList.add('hide');$('joinBtn').textContent='Join room '+urlRoom}
+const getName=()=>{const n=nameIn.value.trim().slice(0,20);if(!n){$('landErr').textContent='Add your name first.';nameIn.focus();return null}ls.set('ss-name',n);return n};
 
-/* ---------- sync ---------- */
-function onState(s){
-  if(!s){toast('This room was closed.','warn');$('leaveBtn').click();return}
-  if(S&&s.code===S.code&&(s.rev||0)<(S.rev||0))return; // older copy arrived late
-  if(S&&s.code===S.code&&(s.rev||0)===(S.rev||0)&&!firstSnap)return;
-  S=s;
-  /* Each device runs its own 60 s from the moment it sees the new turn, so a
-     slow connection or a wrong phone clock never eats into the spinner's time.
-     After a reload mid-turn, fall back to the shared server clock. */
-  if(s.phase==='spin'&&s.turn!==dlTurn){dlTurn=s.turn;
-    localDL=Date.now()+(firstSnap?Math.min(SPIN_MS,Math.max(0,(s.deadline||0)-now())):SPIN_MS)}
-  // wheel animation: animate a newly seen spin, jump on first load
+$('createBtn').onclick=()=>{
+  const n=getName();if(!n)return;myName=n;role='p1';code=rid(8);
+  S=newGame();save();showGame();listen();onState(false);
+};
+$('joinBtn').onclick=()=>{
+  const n=getName();if(!n)return;
+  const c=(codeIn.value||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+  if(c.length!==8){$('landErr').textContent='Enter the full 8-character room code.';return}
+  myName=n;role='p2';code=c;S=null;$('landErr').textContent='';
+  $('joinBtn').disabled=true;$('joinBtn').textContent='Connecting…';
+  listen();let tries=0;
+  joinTimer=setInterval(()=>{
+    if(++tries>15){clearInterval(joinTimer);joinTimer=null;if(es)es.close();role=null;
+      $('joinBtn').disabled=false;$('joinBtn').textContent='Join room';
+      $('landErr').textContent="Couldn't reach your partner. Check the code, and make sure they created the room and still have the page open.";return}
+    send({kind:'hello',name:myName});
+  },4000);
+};
+$('localBtn').onclick=()=>{
+  myName=nameIn.value.trim()||'Player 1';role='local';code='';
+  S=newGame();S.players.p2={cid:'local2',name:'Player 2'};showGame();onState(false);
+  setTimeout(()=>{const nm=$('nm2');nm.contentEditable='true';nm.title='Tap to rename'},50);
+};
+function showGame(){
+  $('landing').classList.add('hide');$('game').classList.remove('hide');
+  $('codeTag').classList.toggle('hide',role==='local');$('codeTxt').textContent=code;
+}
+$('leaveBtn').onclick=()=>{
+  if(es)es.close();es=null;if(joinTimer)clearInterval(joinTimer);
+  role=null;S=null;code='';ls.del('ss-game');firstState=true;spinSeen=null;dlTurn=-1;
+  history.replaceState(null,'',location.pathname);
+  $('game').classList.add('hide');$('landing').classList.remove('hide');$('codeTag').classList.add('hide');
+  $('createBtn').classList.remove('hide');$('joinBtn').disabled=false;$('joinBtn').textContent='Join room';
+};
+$('endBtn').onclick=()=>{const b=$('endBtn');if(b.dataset.c){delete b.dataset.c;b.textContent='End game';act('end')}else{b.dataset.c='1';b.textContent='Tap again to end';setTimeout(()=>{delete b.dataset.c;b.textContent='End game'},3000)}};
+$('nm2').addEventListener('blur',()=>{if(role!=='local'||!S)return;const v=$('nm2').textContent.trim().slice(0,20)||'Player 2';hostAct('rename','p1',{sess:S.sess,name:v})});
+$('nm2').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();e.target.blur()}});
+
+/* ---------- react to a new state ---------- */
+function mySeat(){return role==='local'?(S&&S.active):role}
+const pname=k=>S&&S.players[k]?S.players[k].name:(k==='p1'?'Player 1':'Player 2');
+function onState(){
+  const s=S;if(!s)return;
   const sk=s.current?`${s.current.turn}-${s.current.q}`:null;
   if(sk&&sk!==spinSeen){
-    if(firstSnap){setRot(s.rot,0);revealAt=0}
-    else{setRot(s.rot,ANIM);revealAt=Date.now()+ANIM;setTimeout(render,ANIM+30)}
+    if(firstState){setRot(s.rot,0);revealAt=0}else{setRot(s.rot,ANIM);revealAt=Date.now()+ANIM;setTimeout(()=>render(true),ANIM+30)}
     spinSeen=sk;
   }else if(!sk&&Math.abs((s.rot||0)-curRot)>.01)setRot(s.rot||0,0);
   const wk=s.used.join(',');if(wk!==wheelKey){wheelKey=wk;drawWheel(s.used)}
-  // events → notifications
-  const ek=s.event?`${s.event.type}-${s.event.turn}-${s.rev}`:'';
-  if(!firstSnap&&ek&&ek!==lastEvt&&s.event){
-    const e=s.event,by=pname(s,e.by),nx=pname(s,s.active),me=seatOf(s);
-    const mine=!isLocal()&&me===s.active;
+  const ek=s.event?`${s.event.type}-${s.event.turn}-${s.round}`:'';
+  if(!firstState&&ek&&ek!==lastEvt){
+    const e=s.event,by=pname(e.by),nx=pname(s.active),mine=role!=='local'&&mySeat()===s.active;
     if(e.type==='timeout')toast(`${by} missed the 60-second spin. ${mine?"It's your turn now!":`Turn passes to ${nx}.`}`,'warn');
-    else if(e.type==='done')toast(mine?"Your turn — spin within 60 seconds!":`${by} is done. ${nx}'s turn to spin.`);
+    else if(e.type==='done')toast(mine?'Your turn — spin within 60 seconds!':`${by} is done. ${nx}'s turn to spin.`);
     else if(e.type==='start')toast(`Game on! ${nx} spins first.`);
     else if(e.type==='over'&&s.used.length<N)toast('Game ended.');
   }
-  lastEvt=ek;
-  // ready reconciliation (two players pressing Start at the same instant)
-  if(s.phase!=='lobby')wantReady=false;
-  const me=seatOf(s);
-  if(!isLocal()&&wantReady&&s.phase==='lobby'&&me&&!s.ready[me]&&readyTries<5){readyTries++;setTimeout(()=>{if(S&&S.phase==='lobby'&&!S.ready[me])doReady()},300+Math.random()*600)}
-  firstSnap=false;render();
+  lastEvt=ek;firstState=false;render(false);
 }
 
-/* ---------- render ---------- */
-function render(){
+function render(force){
   const s=S;if(!s)return;
-  const me=seatOf(s),local=isLocal();
+  const me=mySeat(),local=role==='local',A=pname(s.active),mine=local||me===s.active,partner=role==='p1'?'p2':'p1';
+  const partnerOn=local||(lastHeard&&Date.now()-lastHeard<PING_MS*2+15000);
   for(const k of['p1','p2']){
     const i=k[1],p=s.players[k],pc=$('pc'+i);
     pc.classList.toggle('empty',!p);pc.classList.toggle('lobby',s.phase==='lobby');
     pc.classList.toggle('on',(s.phase==='spin'||s.phase==='question')&&s.active===k);
     $('av'+i).textContent=p?p.name.trim().charAt(0).toUpperCase():'?';
-    const nm=$('nm'+i);if(document.activeElement!==nm)nm.innerHTML=p?esc(p.name)+(!local&&p.cid===CID?'<span class="you">you</span>':''):'Waiting for partner…';
-    let st='';
-    if(!p)st=s.code?`Share code ${s.code}`:'';
-    else if(s.phase==='lobby')st=s.ready[k]?'Ready':'Connected';
-    else if(s.phase==='spin')st=s.active===k?'Spinning turn':'Waiting';
-    else if(s.phase==='question')st=s.active===k?'Answering':'Listening';
-    else st='Finished';
+    const nm=$('nm'+i);if(document.activeElement!==nm)nm.innerHTML=p?esc(p.name)+(!local&&k===role?'<span class="you">you</span>':''):'Waiting for partner…';
+    let st=!p?'Not joined yet':s.phase==='lobby'?(s.ready[k]?'Ready':'Joined'):s.phase==='spin'?(s.active===k?'Spinning turn':'Waiting'):s.phase==='question'?(s.active===k?'Answering':'Listening'):'Finished';
+    if(p&&!local&&k===partner&&!partnerOn&&s.phase!=='over')st+=' · offline?';
     $('st'+i).textContent=st;
   }
-  const left=N-s.used.length;$('hubN').textContent=left;$('hubL').textContent=left===1?'left':'left';
+  $('hubN').textContent=N-s.used.length;
   $('meta').innerHTML=s.phase==='lobby'?'':`<span class="pill">Turn ${s.turn}</span><span class="pill">${s.used.length} / ${N} asked</span>`;
   $('endBtn').classList.toggle('hide',!(s.phase==='spin'||s.phase==='question'));
-  const L=$('live'),A=pname(s,s.active),mine=local||me===s.active;let h='';
+  const wait=pending?`<p class="sub">Sending to ${esc(pname('p1'))}…</p>`:'';
+  let h='';
   if(s.phase==='lobby'){
     const both=s.players.p1&&s.players.p2;
-    if(!both)h=`<h2 class="status">Waiting for your partner</h2><p class="sub">Ask them to open this page, enter their name and join with code</p><div class="code" style="align-self:flex-start;font-size:16px">Room <b style="font-size:28px">${esc(s.code)}</b></div>`;
-    else if(local)h=`<h2 class="status">Ready when you are</h2><p class="sub">Pass the device to whoever's turn it is. Tap a name above to rename Player 2.</p><button class="btn big" id="goBtn">Start game</button>`;
-    else if(me&&s.ready[me])h=`<h2 class="status">Waiting for ${esc(pname(s,other(me)))} to start</h2><p class="sub">The game begins as soon as you're both ready.</p>`;
-    else h=`<h2 class="status">You're both here</h2><p class="sub">${s.ready[other(me)]?esc(pname(s,other(me)))+" is ready. ":''}Press start when you're ready to play.</p><button class="btn big" id="goBtn">Start game</button>`;
+    if(!both)h=`<h2 class="status">Invite your partner</h2><p class="sub">Send them the invite link, or ask them to open Spicy Spin and enter this code:</p>
+      <div class="code" style="align-self:flex-start;font-size:16px"><b style="font-size:26px">${esc(code)}</b></div>
+      <div class="row" style="width:100%"><button class="btn gold" id="copyBtn">Copy invite link</button><button class="btn ghost" id="copyCode">Copy code</button></div>
+      <input id="linkBox" class="hide" readonly><p class="sub">Keep this page open until they join.</p>`;
+    else if(local)h=`<h2 class="status">Ready when you are</h2><p class="sub">Pass the device to whoever's turn it is. Tap Player 2's name to rename them.</p><button class="btn big" id="goBtn">Start game</button>`;
+    else if(s.ready[me])h=`<h2 class="status">Waiting for ${esc(pname(partner))} to start</h2><p class="sub">The game begins as soon as you're both ready.</p>`;
+    else h=`<h2 class="status">You're both here</h2><p class="sub">${s.ready[partner]?esc(pname(partner))+' is ready. ':''}Press start when you're ready to play.</p><button class="btn big" id="goBtn" ${pending?'disabled':''}>Start game</button>${wait}`;
   }else if(s.phase==='spin'){
-    const ev=s.event&&s.event.type==='timeout'?`<p class="sub">${esc(pname(s,s.event.by))} missed their spin — turn forfeited.</p>`:'';
+    const ev=s.event&&s.event.type==='timeout'?`<p class="sub">${esc(pname(s.event.by))} missed their spin — turn forfeited.</p>`:'';
     h=`${ev}<h2 class="status">${mine?(local?esc(A)+', spin the wheel':'Your turn to spin'):'Waiting for '+esc(A)+' to spin'}</h2>
       <div class="timer"><div class="ring" id="ring"><svg viewBox="0 0 84 84"><circle cx="42" cy="42" r="36" fill="none" stroke="#4a1428" stroke-width="8"/><circle id="arc" cx="42" cy="42" r="36" fill="none" stroke="#f4c26b" stroke-width="8" stroke-linecap="round" stroke-dasharray="226.2" stroke-dashoffset="0"/></svg><span id="secs">60</span></div>
       <p class="sub">${mine?'Spin before the timer runs out or you lose this turn.':'Only '+esc(A)+' can spin right now.'}</p></div>
-      ${mine?'<button class="btn big gold" id="spinBtn">Spin</button>':''}`;
+      ${mine?`<button class="btn big gold" id="spinBtn" ${pending?'disabled':''}>${pending?'Spinning…':'Spin'}</button>`:''}`;
   }else if(s.phase==='question'){
-    const c=s.current,rev=Date.now()>=revealAt;
-    if(!rev)h=`<h2 class="status">${esc(A)} is spinning…</h2><p class="sub">The wheel picks a number both of you will see.</p>`;
+    const c=s.current;
+    if(Date.now()<revealAt)h=`<h2 class="status">${esc(A)} is spinning…</h2><p class="sub">The wheel picks a number both of you will see.</p>`;
     else h=`<div class="qcard"><div class="qn">Question ${c.q+1} · for ${esc(A)}</div><div class="qt">${esc(Q[c.q])}</div><div class="qw">No timer — take all the time you need.</div></div>
-      ${mine?`<button class="btn done" id="doneBtn">Done answering</button>`:`<p class="sub">${esc(A)} is answering. When they tap Done, it's your turn.</p>`}`;
+      ${mine?`<button class="btn done" id="doneBtn" ${pending?'disabled':''}>Done answering</button>${wait}`:`<p class="sub">${esc(A)} is answering. When they tap Done, it's your turn.</p>`}`;
   }else{
     const all=s.used.length>=N;
     h=`<h2 class="status">${all?'Every question answered':'Game over'}</h2><p class="sub">${all?`You made it through all ${N} questions together.`:`You got through ${s.used.length} of ${N} questions.`}</p><button class="btn big" id="againBtn">Play again</button>`;
   }
-  const key=s.phase+'|'+s.turn+'|'+(s.phase==='question'&&Date.now()>=revealAt)+'|'+JSON.stringify(s.ready)+'|'+!!(s.players.p2)+'|'+(s.event&&s.event.type);
-  if(L.dataset.k!==key){L.dataset.k=key;L.innerHTML=h;L.classList.remove('fade');void L.offsetWidth;L.classList.add('fade');
-    const g=$('goBtn');if(g)g.onclick=()=>{g.disabled=true;doReady()};
-    const sp=$('spinBtn');if(sp)sp.onclick=()=>{sp.disabled=true;sp.textContent='Spinning…';doSpin()};
-    const d=$('doneBtn');if(d)d.onclick=()=>{d.disabled=true;doDone()};
-    const a=$('againBtn');if(a)a.onclick=doAgain;}
+  const L=$('live'),key=[s.phase,s.turn,s.round,s.phase==='question'&&Date.now()>=revealAt,JSON.stringify(s.ready),!!s.players.p2,s.event&&s.event.type,!!pending].join('|');
+  if(force||L.dataset.k!==key){
+    const changed=L.dataset.k!==key;L.dataset.k=key;L.innerHTML=h;
+    if(changed){L.classList.remove('fade');void L.offsetWidth;L.classList.add('fade')}
+    const on=(id,f)=>{const b=$(id);if(b)b.onclick=f};
+    on('goBtn',e=>{e.target.disabled=true;act('ready')});
+    on('spinBtn',e=>{e.target.disabled=true;e.target.textContent='Spinning…';act('spin')});
+    on('doneBtn',e=>{e.target.disabled=true;act('done')});
+    on('againBtn',()=>act('again'));
+    const link=location.href.split('?')[0].split('#')[0]+'?room='+code;
+    on('copyBtn',async()=>{
+      if(location.protocol==='file:'){toast('Invite links only work once the game is on a website. Send the code instead.','warn');return}
+      try{if(navigator.share){await navigator.share({title:'Spicy Spin',text:'Join my Spicy Spin game!',url:link});return}await navigator.clipboard.writeText(link);toast('Invite link copied — send it to your partner.')}
+      catch(e){const b=$('linkBox');b.value=link;b.classList.remove('hide');b.select()}});
+    on('copyCode',async()=>{try{await navigator.clipboard.writeText(code);toast('Code copied.')}catch(e){toast('Code: '+code)}});
+  }
   tick();
 }
 function tick(){
+  const el=$('conn');
+  if(el){if(role==='local'||!role)el.classList.add('hide');else{el.classList.remove('hide');el.className='conn'+(relayOK?'':' bad');el.textContent=relayOK?'Live':'Reconnecting…'}}
   const s=S;if(!s||s.phase!=='spin')return;
   const rem=Math.max(0,localDL-Date.now()),sec=Math.ceil(rem/1000);
   const se=$('secs'),arc=$('arc');if(se){se.textContent=sec;$('ring').classList.toggle('low',sec<=10)}
   if(arc)arc.setAttribute('stroke-dashoffset',(226.2*(1-rem/SPIN_MS)).toFixed(1));
-  if(rem<=0&&!busy){const me=seatOf(s),t=s.turn,late=Date.now()-localDL;
-    const resp=isLocal()||me===s.active||late>=GRACE;
-    if(resp&&(!timeoutTried[t]||Date.now()-timeoutTried[t]>5000)){timeoutTried[t]=Date.now();doTimeout(t)}}
+  // only the room creator's page (or the shared device) decides timeouts; a remote spinner gets extra time for the connection
+  if(role!=='p2'&&Date.now()>=s.deadline+(role==='p1'&&s.active==='p2'?REMOTE_GRACE:0))hostAct('timeout',null,{sess:s.sess,turn:s.turn});
 }
 setInterval(tick,250);
-/* Backup poll: some networks block the live stream and fall back to ~30 s refreshes.
-   A light read every 3 s keeps both countries in step. */
-setInterval(async()=>{
-  if(!store||isLocal()||!S||busy||document.visibilityState==='hidden')return;
-  try{const d=await store.get();lastSeen=Date.now();if(d&&(d.rev||0)>(S.rev||0))onState(d)}catch(e){}
-},3000);
-setInterval(()=>{
-  const el=$('conn');if(!el)return;
-  if(!store||isLocal()){el.classList.add('hide');return}el.classList.remove('hide');
-  const age=Date.now()-lastSeen,ok=lastSeen&&age<12000;
-  el.className='conn'+(ok?'':' bad');el.textContent=ok?'Live':'Reconnecting…';
-},1000);
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&store&&!isLocal())store.get().then(d=>{lastSeen=Date.now();if(d&&S&&(d.rev||0)>(S.rev||0))onState(d)}).catch(()=>{})});
-$('nm2').addEventListener('blur',()=>{if(!isLocal()||!S)return;const v=$('nm2').textContent.trim().slice(0,20)||'Player 2';act(s=>{s.players.p2.name=v;return s})});
-$('nm2').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();e.target.blur()}});
+setInterval(()=>{if(!role||role==='local'||!S)return;if(role==='p1')broadcast();else send({kind:'ping'});render(false)},PING_MS);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&es&&es.readyState===2)listen()});
 
 let tt;function toast(m,kind){const t=$('toast');t.textContent=m;t.className='toast show'+(kind?' '+kind:'');clearTimeout(tt);tt=setTimeout(()=>t.className='toast',4200)}
 
-/* ---------- boot ---------- */
+/* ---------- start: resume a game this browser was in ---------- */
 drawWheel([]);setRot(0,0);
-async function getDb(){
-  const t0=Date.now();
-  while(!(window.claude&&window.claude.use)&&Date.now()-t0<12000)await sleep(200);   // wait for Claude's runtime to arrive
-  if(!(window.claude&&window.claude.use))return null;
-  try{return await Promise.race([window.claude.use('db'),sleep(15000).then(()=>null)])}catch(e){return null}
-}
-async function connect(){
-  const note=$('onlineNote'),cb=$('createBtn'),jb=$('joinBtn');
-  cb.disabled=jb.disabled=true;cb.textContent='Connecting…';jb.textContent='Connecting…';
-  note.textContent='Connecting to live play…';
-  if(location.protocol==='file:'){
-    cb.textContent='Create a room';jb.textContent='Join room';
-    note.innerHTML="<b>You opened the downloaded file.</b> The file can't connect two devices on its own. For two-device play, open the Spicy Spin link on claude.ai instead. Here you can only play on one shared device.";return}
-  db=await getDb();
-  cb.textContent='Create a room';jb.textContent='Join room';
-  if(db){
-    syncClock();setInterval(syncClock,300000);cb.disabled=jb.disabled=false;
-    note.textContent='Live play is on. Your partner can join from their own phone or laptop in any country.';
-    const last=ls.get('spin-room');if(last&&/^[A-Z]{4}$/.test(last)){try{const st=remoteStore(last);const s=await st.get();if(s&&['p1','p2'].some(k=>s.players[k]&&s.players[k].cid===CID)){store=st;enter(last)}}catch(e){}}
-  }else{
-    note.innerHTML="<b>Couldn't connect to live play.</b> Open this game from its claude.ai link (the full page, not the small preview inside the chat), and make sure you're signed in. <button class='linkbtn' id='retryBtn'>Try again</button>";
-    const r=$('retryBtn');if(r)r.onclick=connect;
+try{
+  const g=JSON.parse(ls.get('ss-game')||'null');
+  if(g&&g.code&&(!urlRoom||urlRoom===g.code)&&(g.role==='p1'||g.role==='p2')){
+    role=g.role;code=g.code;myName=g.name||'';
+    if(role==='p1'&&g.st){S=g.st;if(S.phase==='spin'){S.deadline=Date.now()+SPIN_MS;dlTurn=S.turn;localDL=S.deadline}}
+    if(role==='p1'&&!S){S=newGame()}
+    showGame();listen();if(S)onState(false);else{$('live').innerHTML='<h2 class="status">Reconnecting…</h2><p class="sub">Getting the latest game from your partner.</p>';
+      joinTimer=setInterval(()=>send({kind:'hello',name:myName}),4000)}
   }
-}
-connect();
+}catch(e){}
 }
 </script>
 </body>
+</html>
